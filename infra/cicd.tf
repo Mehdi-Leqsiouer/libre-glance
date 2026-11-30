@@ -19,6 +19,7 @@ locals {
     "roles/datastore.owner",
     "roles/serviceusage.serviceUsageAdmin",
     "roles/iam.serviceAccountAdmin",
+    "roles/iam.workloadIdentityPoolAdmin",
     "roles/iam.serviceAccountUser",
     "roles/resourcemanager.projectIamAdmin",
     "roles/storage.objectAdmin", # the Terraform state bucket
