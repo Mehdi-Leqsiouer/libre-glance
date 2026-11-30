@@ -155,6 +155,17 @@ void main() {
     expect(identity?.deviceKey, 'issued-key');
   });
 
+  test('concurrent first calls create the device only once', () async {
+    final (registrar, sent) = registrarOf(
+      await storage({'device_token': 'dev789'}),
+      sessionProvider: () async => session,
+    );
+
+    await Future.wait([registrar.sync(), registrar.connect(session)]);
+
+    expect(sent.where((r) => r.url.path == '/devices'), hasLength(1));
+  });
+
   test('a rejected key bootstraps again and retries once', () async {
     var registerCalls = 0;
     final (registrar, sent) = registrarOf(

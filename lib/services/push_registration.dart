@@ -123,7 +123,14 @@ class PushRegistrar {
     return error;
   }
 
-  Future<String?> _bootstrap(LluSession? known) async {
+  Future<String?>? _bootstrapping;
+
+  /// One bootstrap at a time: each one rotates the device key on the server, so two
+  /// concurrent ones could leave us holding the key the server just invalidated.
+  Future<String?> _bootstrap(LluSession? known) => _bootstrapping ??=
+      _createDevice(known).whenComplete(() => _bootstrapping = null);
+
+  Future<String?> _createDevice(LluSession? known) async {
     final session = known ?? await (_sessionProvider ?? _relogin)();
     if (session == null) return null;
     final deviceId = await _storage.deviceId();
