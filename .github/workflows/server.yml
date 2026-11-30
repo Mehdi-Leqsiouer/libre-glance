@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
   id-token: write
 
 concurrency:
@@ -16,10 +17,37 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: europe-west9-docker.pkg.dev/libre-glance/libreglance/server:${{ github.sha }}
+  REGISTRY: europe-west9-docker.pkg.dev/libre-glance/libreglance
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.filter.outputs.tests }}
+      image: ${{ steps.filter.outputs.image }}
+      infra: ${{ steps.filter.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            tests:
+              - 'server/**'
+              - '.github/workflows/server.yml'
+            image:
+              - 'server/libreglance/**'
+              - 'server/pyproject.toml'
+              - 'server/uv.lock'
+              - 'server/Dockerfile'
+              - '.github/workflows/server.yml'
+            infra:
+              - 'infra/**'
+              - '.github/workflows/server.yml'
+
   test:
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -27,17 +55,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q
 
   deploy:
-    needs: test
+    needs: [changes, test]
+    # `test` is skipped when only infra/ changed: that must not block the deploy.
+    if: >-
+      !cancelled() && needs.test.result != 'failure' &&
+      (needs.changes.outputs.image == 'true' || needs.changes.outputs.infra == 'true')
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: infra
     steps:
       - uses: actions/checkout@v4
       - uses: google-github-actions/auth@v2
@@ -45,22 +77,40 @@ jobs:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: ${{ vars.DEPLOYER_SA }}
       - uses: hashicorp/setup-terraform@v3
-      - run: terraform init -input=false
-      - run: terraform fmt -check -recursive
-      - run: terraform validate
 
-      - name: Plan (pull request)
-        if: github.event_name == 'pull_request'
-        run: terraform plan -input=false -lock-timeout=60s -var image=$IMAGE
+      # Image: a new one only when what it contains changed, otherwise keep the deployed one.
+      - name: Pick the image
+        run: |
+          if [ "${{ needs.changes.outputs.image }}" = "true" ]; then
+            echo "IMAGE=$REGISTRY/server:${{ github.sha }}" >> "$GITHUB_ENV"
+          else
+            current=$(gcloud run services describe libreglance-api --region europe-west9 \
+              --project libre-glance --format='value(spec.template.spec.containers[0].image)')
+            echo "IMAGE=$current" >> "$GITHUB_ENV"
+          fi
 
       - name: Build and push the image
-        if: github.event_name == 'push'
-        working-directory: .
-        run: |
-          gcloud auth configure-docker europe-west9-docker.pkg.dev --quiet
-          docker build -t "$IMAGE" server
-          docker push "$IMAGE"
+        if: github.event_name == 'push' && needs.changes.outputs.image == 'true'
+        run: gcloud auth configure-docker europe-west9-docker.pkg.dev --quiet
+      - uses: docker/setup-buildx-action@v3
+        if: github.event_name == 'push' && needs.changes.outputs.image == 'true'
+      - uses: docker/build-push-action@v6
+        if: github.event_name == 'push' && needs.changes.outputs.image == 'true'
+        with:
+          context: server
+          push: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
-      - name: Apply (main)
-        if: github.event_name == 'push'
-        run: terraform apply -input=false -auto-approve -lock-timeout=60s -var image=$IMAGE
+      - name: Terraform
+        working-directory: infra
+        run: |
+          terraform init -input=false
+          terraform fmt -check -recursive
+          terraform validate
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            terraform plan -input=false -lock-timeout=60s -var image="$IMAGE"
+          else
+            terraform apply -input=false -auto-approve -lock-timeout=60s -var image="$IMAGE"
+          fi
