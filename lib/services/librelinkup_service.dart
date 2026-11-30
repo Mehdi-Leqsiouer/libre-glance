@@ -18,6 +18,26 @@ class LibreLinkUpException implements Exception {
   String toString() => 'LibreLinkUpException($statusCode): $message';
 }
 
+/// What the push server needs to poll LibreLinkUp on the user's behalf (never the password).
+class LluSession {
+  const LluSession({
+    required this.token,
+    required this.accountId,
+    required this.baseUrl,
+    this.expiresMs,
+  });
+  final String token;
+  final String accountId;
+  final String baseUrl;
+  final int? expiresMs;
+
+  Map<String, Object?> toJson() => {
+    'token': token,
+    'base_url': baseUrl,
+    'expires_ms': ?expiresMs,
+  };
+}
+
 class LibreLinkUpService {
   LibreLinkUpService({http.Client? client, this._baseUrl = defaultBaseUrl})
     : _client = client ?? http.Client();
@@ -26,10 +46,21 @@ class LibreLinkUpService {
   String _baseUrl;
   String? _token;
   String? _accountId;
+  int? _expiresMs;
   String? _email;
   String? _password;
 
   bool get isLoggedIn => _token != null;
+
+  /// The current login, or null when not logged in.
+  LluSession? get session => _token == null
+      ? null
+      : LluSession(
+          token: _token!,
+          accountId: _accountId!,
+          baseUrl: _baseUrl,
+          expiresMs: _expiresMs,
+        );
 
   /// SHA-256 hex (lowercase) of the user id, sent as `Account-Id`.
   static String accountIdHash(String userId) =>
@@ -49,6 +80,7 @@ class LibreLinkUpService {
     _password = password;
     _token = null;
     _accountId = null;
+    _expiresMs = null;
     var data = await _postLogin();
     if (data['redirect'] == true) {
       _baseUrl = 'https://api-${data['region']}.libreview.io';
@@ -63,6 +95,8 @@ class LibreLinkUpService {
     }
     _token = ticket['token'] as String;
     _accountId = accountIdHash(userId);
+    final expires = ticket['expires'];
+    _expiresMs = expires is num ? expires.toInt() * 1000 : null;
   }
 
   Future<Map<String, dynamic>> _postLogin() async {

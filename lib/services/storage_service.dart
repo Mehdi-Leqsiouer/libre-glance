@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -39,6 +40,49 @@ class StorageService {
   Future<void> clearCredentials() async {
     await _s.delete(key: 'email');
     await _s.delete(key: 'password');
+  }
+
+  /// Identity of this install on the push server, created by the bootstrap.
+  Future<({String accountId, String deviceId, String deviceKey})?>
+  readServerIdentity() async {
+    final account = await _s.read(key: 'server_account_id');
+    final device = await _s.read(key: 'server_device_id');
+    final key = await _s.read(key: 'server_device_key');
+    return (account == null || device == null || key == null)
+        ? null
+        : (accountId: account, deviceId: device, deviceKey: key);
+  }
+
+  Future<void> saveServerIdentity(
+    String accountId,
+    String deviceId,
+    String deviceKey,
+  ) async {
+    await _s.write(key: 'server_account_id', value: accountId);
+    await _s.write(key: 'server_device_id', value: deviceId);
+    await _s.write(key: 'server_device_key', value: deviceKey);
+  }
+
+  /// Random id of this install; stable across re-logins so the server keeps one device.
+  Future<String> deviceId() async {
+    final known = await _s.read(key: 'server_device_id');
+    if (known != null) return known;
+    final random = Random.secure();
+    final id = base64UrlEncode([
+      for (var i = 0; i < 18; i++) random.nextInt(256),
+    ]);
+    await _s.write(key: 'server_device_id', value: id);
+    return id;
+  }
+
+  Future<void> clearServerIdentity() async {
+    for (final key in [
+      'server_account_id',
+      'server_device_id',
+      'server_device_key',
+    ]) {
+      await _s.delete(key: key);
+    }
   }
 
   Future<Thresholds> readThresholds() async {

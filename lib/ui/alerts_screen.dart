@@ -217,6 +217,14 @@ class _AlertsScreenState extends State<AlertsScreen> {
               10,
               21,
             ),
+          _stepper(
+            'Délai avant sonnerie (min, 0 = immédiat)',
+            _s.alertDelayMinutes,
+            'alertDelayMinutes',
+            5,
+            0,
+            60,
+          ),
           const Divider(),
           ListTile(
             title: Text(

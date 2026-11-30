@@ -24,6 +24,7 @@ class AlertSettings {
     this.sensorEnabled = true,
     this.sensorDays = 15,
     this.useLibreThresholds = false,
+    this.alertDelayMinutes = 0,
   });
 
   final bool urgentLowEnabled;
@@ -45,6 +46,10 @@ class AlertSettings {
   /// instead of the ones set here.
   final bool useLibreThresholds;
 
+  /// Server only: this device rings once a condition lasted this long, so a backup phone
+  /// stays silent when someone snoozed the alert in the meantime.
+  final int alertDelayMinutes;
+
   factory AlertSettings.fromJson(Map<String, dynamic> j) => AlertSettings(
     urgentLowEnabled: j['urgentLowEnabled'] as bool? ?? true,
     urgentLow: j['urgentLow'] as int? ?? 55,
@@ -57,6 +62,7 @@ class AlertSettings {
     sensorEnabled: j['sensorEnabled'] as bool? ?? true,
     sensorDays: j['sensorDays'] as int? ?? 15,
     useLibreThresholds: j['useLibreThresholds'] as bool? ?? false,
+    alertDelayMinutes: j['alertDelayMinutes'] as int? ?? 0,
   );
 
   Map<String, dynamic> toJson() => {
@@ -71,6 +77,7 @@ class AlertSettings {
     'sensorEnabled': sensorEnabled,
     'sensorDays': sensorDays,
     'useLibreThresholds': useLibreThresholds,
+    'alertDelayMinutes': alertDelayMinutes,
   };
 
   /// Copy with some JSON keys overridden, e.g. `s.with_({'lowEnabled': false})`.

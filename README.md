@@ -71,25 +71,32 @@ The same screen lists the alarms the patient's device raised (`GET /llu/connecti
 
 ## Push server (Live Activity updates with the app closed)
 
-`server/` (Python, `uv`) and `infra/` (Terraform, GCP project `libre-glance`, `europe-west9`). A Cloud Scheduler job calls the private Cloud Run service `libreglance-poll` (`POST /poll`, OIDC, only the scheduler's service account may invoke it) every minute, which keeps the instance warm: it reads the latest LibreLinkUp measurement, sends the due alerts as APNs `alert` notifications to the device token, and, when the reading is new, an APNs `liveactivity` update to the registered activity. The app registers its tokens (Live Activity, push-to-start, device), the thresholds and the alert settings on the small Cloud Run API (`POST /register`, plus `/unregister` when the Dynamic Island switch goes off and `/snooze`; public URL hardcoded in `lib/services/push_registration.dart`; authenticated with a key derived from the LibreLinkUp credentials, sha256 of `libreglance:<email>:<password>`, computed identically by the app and by `server/libreglance/api.py`, so there is nothing to enter or manage). State lives in Firestore, secrets in Secret Manager (never in Terraform state or the repo). Production and sandbox APNs are both tried, so TestFlight and Xcode builds work.
+`server/` (Python, `uv`) and `infra/` (Terraform, GCP project `libre-glance`, `europe-west9`). Multi-account: any LibreLinkUp user can connect, and the server never sees a password.
+
+- **Sign-in:** the app logs in to LibreLinkUp itself and sends the resulting session token (`POST /devices`, with the base URL and the account id). The server checks the token against LibreLinkUp (`/llu/user`; the claimed account id is never trusted, and only `*.libreview.io` hosts are called), stores it encrypted (AES-256-GCM, key in Secret Manager, bound to the account id) and answers with a per-device key (only its sha256 is stored). Every other call carries `X-Account-Id`, `X-Device-Id` and `Authorization: Bearer <device key>`. The app refreshes the token at each login (`PUT /session`) and bootstraps again on a 401.
+- **Polling:** Cloud Scheduler calls the private service `libreglance-poll` (`POST /tick`, OIDC) every minute. `/tick` queues one Pub/Sub message per active account, and a push subscription (OIDC) delivers each to `POST /poll-account`, so the workers scale with the number of accounts. One LibreLinkUp call per account serves all its devices: due alerts go out as APNs `alert` notifications to each device token, and a new reading as an APNs `liveactivity` update. When LibreLinkUp rejects the token, the account is marked `expired` and the user is notified to reopen the app. When Abbott demands a newer app version (403 + 920), the server raises its `version` header by itself.
+- **API:** `POST /register` (tokens, thresholds, alert settings), `/unregister` (Dynamic Island off), `/snooze` (shared by the account's devices), `DELETE /device` (logout), `DELETE /account` ("Supprimer mes données"). The public URL is hardcoded in `lib/services/push_registration.dart`.
+- **Backup phone:** the alert setting "Délai avant sonnerie" makes a device ring only once a condition has lasted that long, so a second phone stays silent when someone snoozed in the meantime.
+
+State lives in Firestore (`accounts/{id}/devices/{id}`), secrets in Secret Manager (never in Terraform state or the repo). Production and sandbox APNs are both tried, so TestFlight and Xcode builds work.
 
 Deploy (first time):
 
 ```
-cd infra && terraform init && terraform apply          # APIs, registry, Firestore, secret shells, service accounts
+cd infra && terraform init
+terraform apply -target=google_project_service.apis -target=google_secret_manager_secret.secrets
 
 # Secret values, added out of band:
-printf '%s' 'LIBRELINKUP_EMAIL'    | gcloud secrets versions add llu-email    --data-file=- --project libre-glance
-printf '%s' 'LIBRELINKUP_PASSWORD' | gcloud secrets versions add llu-password --data-file=- --project libre-glance
+openssl rand -base64 32 | gcloud secrets versions add token-encryption-key --data-file=- --project libre-glance
 gcloud secrets versions add apns-key-p8 --data-file=/path/to/AuthKey_9583USS5C2.p8 --project libre-glance
 
 IMAGE=europe-west9-docker.pkg.dev/libre-glance/libreglance/server:v1
 gcloud builds submit server --tag $IMAGE --project libre-glance
-terraform apply -var image=$IMAGE                       # Cloud Run API + private poll service + scheduler
+terraform apply -var image=$IMAGE                       # Cloud Run API + poll service + Pub/Sub + scheduler
 terraform output api_url
 ```
 
-If `api_url` ever changes, update `pushServerUrl` in the app. Nothing else to configure in the app: turn on the Dynamic Island switch and it registers itself. If you change the LibreLinkUp password, update the `llu-password` secret too (the registration key follows it). To ship a new server version, rebuild the image with a new tag and re-apply with it.
+If `api_url` ever changes, update `pushServerUrl` in the app. Losing `token-encryption-key` only forces every user to reopen the app (sessions are re-sent at login). To ship a new server version, rebuild the image with a new tag and re-apply with it.
 
 **Automatic restart** (iOS 17.2+, switch "Relancer automatiquement" under the Dynamic Island switch, on by default): the app also registers its push-to-start token. About 7 h 40 after an activity was registered, the server starts a new one remotely and ends the old one, and it starts one when the current token is rejected (the user dismissed it, or iOS ended it). The new activity gets the same id as the plugin's `glucose` activity (`ACTIVITY_ID` in `poll.py`), so reopening the app updates it instead of creating a duplicate. The app must be woken by iOS to report the new activity's token: it listens to the token streams from `main()` for that. A restart is retried every 10 min at most. Turning the Dynamic Island switch off calls `/unregister` and stops the restarts.
 

@@ -97,6 +97,12 @@ void main() {
         seen.last.headers['Account-Id'],
         LibreLinkUpService.accountIdHash('abc'),
       );
+      expect(svc.session!.toJson(), {
+        'token': 'tok-abc',
+        'base_url': 'https://api-fr.libreview.io',
+        'expires_ms': 1000,
+      });
+      expect(svc.session!.accountId, LibreLinkUpService.accountIdHash('abc'));
       expect(conns.single.name, 'Ada L');
       expect(conns.single.current!.value, 126);
       expect(conns.single.current!.trend, Trend.rising);

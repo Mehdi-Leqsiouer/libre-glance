@@ -1,20 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'librelinkup_service.dart';
 import 'storage_service.dart';
 
 /// Public URL of the API (infra/: `terraform output api_url`). Not a secret: every call
-/// must carry the key derived from the LibreLinkUp credentials.
+/// but `/devices` carries a per-device key issued by the server.
 const String pushServerUrl = 'https://libreglance-api-xsq54deg2a-od.a.run.app';
 
-/// Same formula as `derive_key` in server/libreglance/api.py.
-String deriveKey(String email, String password) => sha256
-    .convert(utf8.encode('libreglance:${email.trim().toLowerCase()}:$password'))
-    .toString();
+/// Gives a fresh LibreLinkUp session when the server no longer knows this device.
+typedef SessionProvider = Future<LluSession?> Function();
 
 /// Everything the push server needs to know about this device: the Live Activity
 /// tokens, the device token for alerts, the thresholds and the alert settings.
@@ -23,10 +21,12 @@ class PushRegistrar {
     this._storage, {
     http.Client? client,
     this.serverUrl = pushServerUrl,
+    this._sessionProvider,
   }) : _client = client ?? http.Client();
   final StorageService _storage;
   final http.Client _client;
   final String serverUrl;
+  final SessionProvider? _sessionProvider;
 
   static const _channel = MethodChannel('libreglance/push');
 
@@ -70,7 +70,7 @@ class PushRegistrar {
     final device = await _storage.readDeviceToken();
     if (activity == null && pushToStart == null && device == null) return null;
     final thresholds = await _storage.readThresholds();
-    final error = await _post('/register', {
+    final error = await _call('POST', '/register', {
       'min_target': thresholds.min,
       'max_target': thresholds.max,
       'auto_restart': await _storage.readAutoRestart(),
@@ -88,26 +88,116 @@ class PushRegistrar {
   /// The Dynamic Island switch is off: stop updating and restarting the Live Activity.
   Future<String?> unregister() async {
     await _storage.deleteActivityToken();
-    return _post('/unregister', null);
+    return _call('POST', '/unregister', null);
   }
 
   /// Snooze the alerts on the server; null or zero clears it.
   Future<String?> snooze(Duration? duration) =>
-      _post('/snooze', {'minutes': duration?.inMinutes ?? 0});
+      _call('POST', '/snooze', {'minutes': duration?.inMinutes ?? 0});
 
-  Future<String?> _post(String path, Map<String, Object?>? body) async {
+  /// Called after every successful LibreLinkUp login: hands the server a fresh session
+  /// (or creates this device on it), then sends the tokens and settings.
+  Future<String?> connect(LluSession session) async {
+    final error = await _guard(() async {
+      final identity = await _storage.readServerIdentity();
+      if (identity != null && identity.accountId == session.accountId) {
+        final res = await _send('PUT', '/session', session.toJson(), identity);
+        if (res.statusCode == 200) return null;
+        if (res.statusCode != 401) return _httpError(res);
+      }
+      return _bootstrap(session);
+    });
+    return error ?? await sync();
+  }
+
+  /// Logout: this device leaves the server (the account stays for its other devices).
+  Future<String?> leave() => _forget('DELETE', '/device');
+
+  /// Erases everything the server stores about this user.
+  Future<String?> deleteAccount() => _forget('DELETE', '/account');
+
+  Future<String?> _forget(String method, String path) async {
+    final error = await _call(method, path, null, bootstrapIfMissing: false);
+    await _storage.clearServerIdentity();
+    await _storage.saveFlag(serverAlertsFlag, false);
+    return error;
+  }
+
+  Future<String?> _bootstrap(LluSession? known) async {
+    final session = known ?? await (_sessionProvider ?? _relogin)();
+    if (session == null) return null;
+    final deviceId = await _storage.deviceId();
+    final res = await _client.post(
+      Uri.parse('$serverUrl/devices'),
+      headers: {'Content-Type': 'application/json', 'X-Device-Id': deviceId},
+      body: jsonEncode({
+        'account_id': session.accountId,
+        'llu': session.toJson(),
+      }),
+    );
+    if (res.statusCode != 200) return _httpError(res);
+    final key = (jsonDecode(res.body) as Map<String, dynamic>)['device_key'];
+    await _storage.saveServerIdentity(
+      session.accountId,
+      deviceId,
+      key as String,
+    );
+    return null;
+  }
+
+  Future<LluSession?> _relogin() async {
     final credentials = await _storage.readCredentials();
     if (credentials == null) return null;
+    final service = LibreLinkUpService();
+    await service.login(credentials.email, credentials.password);
+    return service.session;
+  }
+
+  /// An authenticated call. A rejected key (or none yet) triggers one bootstrap and a retry.
+  Future<String?> _call(
+    String method,
+    String path,
+    Map<String, Object?>? body, {
+    bool bootstrapIfMissing = true,
+  }) => _guard(() async {
+    var identity = await _storage.readServerIdentity();
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (identity != null) {
+        final res = await _send(method, path, body, identity);
+        if (res.statusCode == 200) return null;
+        if (res.statusCode != 401) return _httpError(res);
+      }
+      if (!bootstrapIfMissing || attempt == 1) break;
+      final error = await _bootstrap(null);
+      if (error != null) return error;
+      identity = await _storage.readServerIdentity();
+      if (identity == null) return null; // not logged in: nothing to register
+    }
+    return identity == null ? null : 'Serveur : HTTP 401';
+  });
+
+  Future<http.Response> _send(
+    String method,
+    String path,
+    Map<String, Object?>? body,
+    ({String accountId, String deviceId, String deviceKey}) identity,
+  ) async {
+    final request = http.Request(method, Uri.parse('$serverUrl$path'))
+      ..headers.addAll({
+        'Content-Type': 'application/json',
+        'X-Account-Id': identity.accountId,
+        'X-Device-Id': identity.deviceId,
+        'Authorization': 'Bearer ${identity.deviceKey}',
+      });
+    if (body != null) request.body = jsonEncode(body);
+    return http.Response.fromStream(await _client.send(request));
+  }
+
+  String _httpError(http.Response res) => 'Serveur : HTTP ${res.statusCode}';
+
+  Future<String?> _guard(Future<String?> Function() action) async {
     try {
-      final res = await _client.post(
-        Uri.parse('$serverUrl$path'),
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Api-Key': deriveKey(credentials.email, credentials.password),
-        },
-        body: body == null ? null : jsonEncode(body),
-      );
-      return res.statusCode == 200 ? null : 'Serveur : HTTP ${res.statusCode}';
+      return await action();
     } on Exception catch (e) {
       return 'Serveur injoignable : $e';
     }

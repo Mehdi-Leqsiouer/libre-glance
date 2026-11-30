@@ -9,6 +9,8 @@ dependencies = [
     "httpx[http2]>=0.27",
     "pyjwt[crypto]>=2.9",
     "google-cloud-firestore>=2.19",
+    "google-cloud-pubsub>=2.44.0",
+    "cryptography>=50.0.2",
 ]
 
 [dependency-groups]

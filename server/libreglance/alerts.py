@@ -55,6 +55,9 @@ class Settings:
     sensor_enabled: bool = True
     sensor_days: int = 15
     use_libre_thresholds: bool = False  # take low / high / urgent low from LibreLink instead
+    # Wait this long after a condition starts before alerting this device: set on a backup
+    # phone, it only rings when nobody snoozed the alert in the meantime.
+    alert_delay_minutes: int = 0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Settings":
@@ -71,7 +74,15 @@ class Settings:
             sensor_enabled=bool(data.get("sensorEnabled", d.sensor_enabled)),
             sensor_days=int(data.get("sensorDays", d.sensor_days)),
             use_libre_thresholds=bool(data.get("useLibreThresholds", d.use_libre_thresholds)),
+            alert_delay_minutes=int(data.get("alertDelayMinutes", d.alert_delay_minutes)),
         )
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    fire: list[Kind]
+    last_fired: dict[str, float]
+    since: dict[str, float]
 
 
 def sensor_time_left(
@@ -121,30 +132,39 @@ def evaluate(
     snooze_until: float | None,
     now: datetime,
     sensor_start: datetime | None = None,
-) -> tuple[list[Kind], dict[str, float]]:
-    """Alerts to send now and the new `last_fired` map (epoch seconds, by kind).
+    since: dict[str, float] | None = None,
+) -> Evaluation:
+    """Alerts to send now, and the new `last_fired` / `since` maps (epoch seconds, by kind).
 
     An urgent low supersedes the plain low; a condition that clears is forgotten so its
-    next occurrence fires at once; snooze mutes everything except the urgent low.
+    next occurrence fires at once; snooze mutes everything except the urgent low; and
+    nothing fires before the condition has lasted `settings.alert_delay_minutes`.
     """
     active = _glucose_conditions(reading, min_target, max_target, settings)
     active |= _data_conditions(reading, settings, now, sensor_start)
 
     now_s = now.timestamp()
+    names = {kind.value for kind in active}
+    new_since = {k: v for k, v in (since or {}).items() if k in names}
+    for name in names:
+        new_since.setdefault(name, now_s)
+
     snoozed = snooze_until is not None and now_s < snooze_until
+    delay_s = settings.alert_delay_minutes * 60
     fire = [
         kind
         for kind in Kind
         if kind in active
         and (not snoozed or kind is Kind.URGENT_LOW)
+        and now_s - new_since[kind.value] >= delay_s
         and (
             kind.value not in last_fired
             or now_s - last_fired[kind.value] >= REPEAT_MINUTES[kind] * 60
         )
     ]
-    new_last = {k: v for k, v in last_fired.items() if k in {a.value for a in active}}
+    new_last = {k: v for k, v in last_fired.items() if k in names}
     new_last.update({kind.value: now_s for kind in fire})
-    return fire, new_last
+    return Evaluation(fire, new_last, new_since)
 
 
 def message(

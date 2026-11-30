@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/librelinkup_service.dart';
+import '../services/push_registration.dart';
 import '../services/storage_service.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -8,10 +9,12 @@ class LoginScreen extends StatefulWidget {
     super.key,
     required this.service,
     required this.storage,
+    required this.registrar,
     required this.onLoggedIn,
   });
   final LibreLinkUpService service;
   final StorageService storage;
+  final PushRegistrar registrar;
   final VoidCallback onLoggedIn;
 
   @override
@@ -38,6 +41,8 @@ class _LoginScreenState extends State<LoginScreen> {
         );
       }
       await widget.storage.saveCredentials(_email.text.trim(), _password.text);
+      // Best effort: the home screen works without the server, and every launch retries.
+      await widget.registrar.connect(widget.service.session!);
       widget.onLoggedIn();
     } on LibreLinkUpException catch (e) {
       setState(() => _error = e.message);

@@ -5,22 +5,27 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from fakes import NOW
+from fakes import LLU_URL, NOW, connections_payload, llu_http, ok
 
 from libreglance.apns import ApnsClient, ApnsResult
 from libreglance.llu import (
+    VERSION,
     LibreAlarms,
     LibreLinkUpClient,
     LibreLinkUpError,
     SensorWarmingUp,
+    Session,
+    SessionExpired,
     account_id,
+    is_llu_host,
     parse_alarms,
     parse_reading,
     parse_sensor_start,
     parse_timestamp,
 )
 
-MEASUREMENT = {"Value": 126, "TrendArrow": 4, "FactoryTimestamp": "11/23/2026 3:05:09 PM"}
+SESSION = Session("llu-token-123456789012", "b" * 64, LLU_URL)
+ALARMS = {"l": {"th": 60}, "h": {"th": 240}, "f": {"th": 55}}
 
 
 def _p8() -> str:
@@ -52,99 +57,123 @@ def test_sensor_start_is_read_from_unix_seconds():
     assert parse_sensor_start({"sn": "x"}) is None
 
 
-def _llu_transport(requests: list[httpx.Request], connections_status: list[int]):
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        if request.url.path == "/llu/auth/login":
-            if request.url.host == "api-eu.libreview.io":
-                return httpx.Response(200, json={"data": {"redirect": True, "region": "fr"}})
-            return httpx.Response(
-                200, json={"data": {"authTicket": {"token": "tok"}, "user": {"id": "u"}}}
-            )
-        status = connections_status.pop(0)
-        if status != 200:
-            return httpx.Response(status)
-        return httpx.Response(
-            200,
-            json={
-                "data": [
-                    {
-                        "firstName": "Ada",
-                        "lastName": "L",
-                        "glucoseMeasurement": MEASUREMENT,
-                        "sensor": {"a": 1_700_000_000},
-                        "alarmRules": {"l": {"th": 60}, "h": {"th": 240}, "f": {"th": 55}},
-                    }
-                ]
-            },
-        )
-
-    return httpx.MockTransport(handler)
-
-
-def test_llu_follows_region_redirect_and_relogins_on_403():
-    requests: list[httpx.Request] = []
-    http = httpx.Client(transport=_llu_transport(requests, [403, 200]))
-    client = LibreLinkUpClient(http, "a@b.c", "pw")
-    snapshot = client.latest()
-
-    assert (snapshot.reading.value, snapshot.reading.trend, snapshot.patient) == (126, 4, "Ada L")
-    assert snapshot.sensor_start == datetime.fromtimestamp(1_700_000_000, UTC)
-    assert snapshot.alarms == LibreAlarms(low=60, high=240, urgent_low=55)
-    logins = [r for r in requests if r.url.path == "/llu/auth/login"]
-    # the region learned at the first login is reused by the re-login (no second redirect)
-    assert [r.url.host for r in logins] == [
-        "api-eu.libreview.io",
-        "api-fr.libreview.io",
-        "api-fr.libreview.io",
-    ]
-    assert requests[-1].headers["Account-Id"] == account_id("u")
-    assert requests[-1].headers["version"] == "4.16.0"
-
-
 def test_alarm_rules_are_read_defensively():
     assert parse_alarms({"l": {"th": 60.4}, "h": {"th": 240}}) == LibreAlarms(60, 240, None)
     assert parse_alarms({"c": True}) is None
     assert parse_alarms(None) is None
 
 
-def _no_measurement_client(sensor: dict):
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/llu/auth/login":
-            return httpx.Response(
-                200, json={"data": {"authTicket": {"token": "t"}, "user": {"id": "u"}}}
-            )
-        return httpx.Response(200, json={"data": [{"patientId": "p", "sensor": sensor}]})
+def test_only_libreview_hosts_are_ever_called():
+    for host in (
+        "https://api.libreview.io",
+        "https://api-eu.libreview.io",
+        "https://api-fr.libreview.io",
+    ):
+        assert is_llu_host(host)
+    for host in (
+        "http://api-eu.libreview.io",
+        "https://evil.example.com",
+        "https://api-eu.libreview.io.evil.com",
+        "https://api-eu.libreview.io/path",
+        "https://169.254.169.254",
+    ):
+        assert not is_llu_host(host)
+    with pytest.raises(LibreLinkUpError, match="host"):
+        LibreLinkUpClient(
+            llu_http(lambda r: ok({})), Session("t" * 20, "b" * 64, "https://evil.example.com")
+        )
 
-    return LibreLinkUpClient(httpx.Client(transport=httpx.MockTransport(handler)), "a", "b")
+
+def test_latest_sends_the_users_token_and_parses_the_connection():
+    seen: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        payload = connections_payload(126, alarms=ALARMS, sensor={"a": 1_700_000_000})
+        return ok(payload)
+
+    snapshot = LibreLinkUpClient(llu_http(respond), SESSION).latest()
+
+    assert (snapshot.reading.value, snapshot.patient) == (126, "Ada L")
+    assert snapshot.sensor_start == datetime.fromtimestamp(1_700_000_000, UTC)
+    assert snapshot.alarms == LibreAlarms(60, 240, 55)
+    request = seen[0]
+    assert str(request.url) == f"{LLU_URL}/llu/connections"
+    assert request.headers["Authorization"] == f"Bearer {SESSION.token}"
+    assert request.headers["Account-Id"] == SESSION.account_id
+    assert request.headers["version"] == VERSION
+
+
+def test_a_rejected_token_means_the_session_expired():
+    for status in (401, 403):
+        client = LibreLinkUpClient(llu_http(lambda r, s=status: httpx.Response(s)), SESSION)
+        with pytest.raises(SessionExpired):
+            client.latest()
+
+
+def test_other_http_errors_are_not_an_expired_session():
+    client = LibreLinkUpClient(llu_http(lambda r: httpx.Response(500)), SESSION)
+    with pytest.raises(LibreLinkUpError) as excinfo:
+        client.latest()
+    assert not isinstance(excinfo.value, SessionExpired)
+
+
+def _too_old(minimum: str, until: str):
+    """LibreLinkUp refuses every version below `until` with HTTP 403 + status 920."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        asked = tuple(int(p) for p in request.headers["version"].split("."))
+        if asked < tuple(int(p) for p in until.split(".")):
+            return httpx.Response(403, json={"status": 920, "data": {"minimumVersion": minimum}})
+        return ok(connections_payload(110))
+
+    return respond
+
+
+def test_the_client_raises_its_version_when_abbott_demands_it():
+    client = LibreLinkUpClient(llu_http(_too_old("4.99.0", "4.99.0")), SESSION)
+    assert client.latest().reading.value == 110
+    assert client.version == "4.99.0"
+
+
+def test_a_version_that_stays_refused_is_a_readable_error_not_an_expired_session():
+    always_refused = _too_old("9.0.0", "99.0.0")  # asks for 9.0.0 but wants 99.0.0
+    client = LibreLinkUpClient(llu_http(always_refused), SESSION)
+    with pytest.raises(LibreLinkUpError, match="requires app version") as excinfo:
+        client.latest()
+    assert not isinstance(excinfo.value, SessionExpired)
+
+
+def test_the_client_never_goes_back_to_an_older_version_than_the_known_one():
+    client = LibreLinkUpClient(llu_http(lambda r: ok(connections_payload())), SESSION, "4.50.0")
+    assert client.version == "4.50.0"
+
+
+def test_the_account_is_the_one_libreview_attributes_to_the_token():
+    responder = lambda r: ok({"data": {"user": {"id": "real-user-id"}}})  # noqa: E731
+    client = LibreLinkUpClient(llu_http(responder), SESSION)
+    assert client.verified_account_id() == account_id("real-user-id")
 
 
 def test_a_sensor_in_its_warmup_has_no_measurement_and_that_is_expected():
-    now = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
-    started = now - timedelta(minutes=20)
-    client = _no_measurement_client({"a": started.timestamp(), "w": 60})
-    with pytest.raises(SensorWarmingUp):
-        client.latest(now)
+    now = datetime.fromtimestamp(NOW, UTC)
 
-    after = _no_measurement_client({"a": (now - timedelta(minutes=90)).timestamp(), "w": 60})
+    def client_for(started: datetime) -> LibreLinkUpClient:
+        payload = connections_payload(None, sensor={"a": started.timestamp(), "w": 60})
+        return LibreLinkUpClient(llu_http(lambda r: ok(payload)), SESSION)
+
+    with pytest.raises(SensorWarmingUp):
+        client_for(now - timedelta(minutes=20)).latest(now)
+
     with pytest.raises(LibreLinkUpError, match="no usable") as excinfo:
-        after.latest(now)
+        client_for(now - timedelta(minutes=90)).latest(now)
     assert not isinstance(excinfo.value, SensorWarmingUp)
 
 
-def test_llu_empty_connections_is_a_readable_error():
-    http = httpx.Client(
-        transport=httpx.MockTransport(
-            lambda r: httpx.Response(
-                200,
-                json={"data": []}
-                if r.url.path == "/llu/connections"
-                else {"data": {"authTicket": {"token": "t"}, "user": {"id": "u"}}},
-            )
-        )
-    )
+def test_empty_connections_is_a_readable_error():
+    client = LibreLinkUpClient(llu_http(lambda r: ok({"data": []})), SESSION)
     with pytest.raises(LibreLinkUpError, match="no followed patient"):
-        LibreLinkUpClient(http, "a", "b").latest()
+        client.latest()
 
 
 def _apns(statuses: dict[str, tuple[int, dict]]):

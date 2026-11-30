@@ -8,6 +8,7 @@ import 'package:libre_glance/models/alerts.dart';
 import 'package:libre_glance/models/glucose.dart';
 import 'package:libre_glance/models/thresholds.dart';
 import 'package:libre_glance/services/alert_service.dart';
+import 'package:libre_glance/services/librelinkup_service.dart';
 import 'package:libre_glance/services/push_registration.dart';
 import 'package:libre_glance/services/storage_service.dart';
 
@@ -18,49 +19,57 @@ void main() {
     return StorageService();
   }
 
-  final registered = {
-    'email': 'Ada@Example.com',
-    'password': 'pw',
+  final session = LluSession(
+    token: 'llu-token-123456789012',
+    accountId: 'a' * 64,
+    baseUrl: 'https://api-eu.libreview.io',
+    expiresMs: 1900000000000,
+  );
+
+  /// This install already went through the bootstrap.
+  final known = {
+    'server_account_id': 'a' * 64,
+    'server_device_id': 'device-one-1',
+    'server_device_key': 'key-1',
     'activity_token': 'tok123',
     'min': '65',
     'max': '170',
   };
 
-  /// A registrar whose HTTP calls are recorded; every call answers [status].
+  /// A registrar whose HTTP calls are recorded. [answer] decides each response
+  /// (default: 200, and a device key for `/devices`).
   (PushRegistrar, List<http.Request>) registrarOf(
     StorageService s, {
-    int status = 200,
+    http.Response Function(http.Request)? answer,
+    SessionProvider? sessionProvider,
   }) {
     final sent = <http.Request>[];
     final registrar = PushRegistrar(
       s,
       client: MockClient((req) async {
         sent.add(req);
-        return http.Response('{}', status);
+        return (answer ?? _ok)(req);
       }),
       serverUrl: 'https://api.example.run.app',
+      sessionProvider: sessionProvider,
     );
     return (registrar, sent);
   }
-
-  test('derived key matches the server formula (sha256, normalized email)', () {
-    // printf 'libreglance:ada@example.com:pw' | shasum -a 256; same input as server/tests/test_api.py
-    const expected =
-        'df4365b6456ca98cc2d147c6f7ab9f73b6bc733af409aa86076091787f3ef5e2';
-    expect(deriveKey(' Ada@Example.com ', 'pw'), expected);
-    expect(deriveKey('ada@example.com', 'other'), isNot(expected));
-  });
 
   test(
     'registers tokens, thresholds, settings and the restart choice',
     () async {
       final s = await storage({
-        ...registered,
+        ...known,
         'push_to_start_token': 'pts456',
         'device_token': 'dev789',
         'auto_restart': '0',
         'alert_settings': jsonEncode(
-          const AlertSettings(staleMinutes: 25, criticalEnabled: true).toJson(),
+          const AlertSettings(
+            staleMinutes: 25,
+            criticalEnabled: true,
+            alertDelayMinutes: 10,
+          ).toJson(),
         ),
       });
       final (registrar, sent) = registrarOf(s);
@@ -69,7 +78,9 @@ void main() {
 
       final req = sent.single;
       expect(req.url.toString(), 'https://api.example.run.app/register');
-      expect(req.headers['X-Api-Key'], deriveKey('ada@example.com', 'pw'));
+      expect(req.headers['X-Account-Id'], 'a' * 64);
+      expect(req.headers['X-Device-Id'], 'device-one-1');
+      expect(req.headers['Authorization'], 'Bearer key-1');
       final body = jsonDecode(req.body) as Map<String, dynamic>;
       expect(body['activity_token'], 'tok123');
       expect(body['push_to_start_token'], 'pts456');
@@ -79,15 +90,14 @@ void main() {
       expect(body['auto_restart'], false);
       expect((body['settings'] as Map)['staleMinutes'], 25);
       expect((body['settings'] as Map)['criticalEnabled'], true);
+      expect((body['settings'] as Map)['alertDelayMinutes'], 10);
     },
   );
 
   test('only sends the tokens it has', () async {
-    final s = await storage({
-      'email': 'a@b.c',
-      'password': 'pw',
-      'device_token': 'dev789',
-    });
+    final s = await storage(
+      {...known, 'device_token': 'dev789'}..remove('activity_token'),
+    );
     final (registrar, sent) = registrarOf(s);
 
     await registrar.sync();
@@ -98,22 +108,120 @@ void main() {
     expect(body['device_token'], 'dev789');
   });
 
-  test('does nothing until credentials and a token are known', () async {
+  test('does nothing until a token is known', () async {
     final (registrar, sent) = registrarOf(
-      await storage({'email': 'a@b.c', 'password': 'pw'}),
+      await storage({...known}..remove('activity_token')),
     );
     expect(await registrar.sync(), isNull);
     expect(sent, isEmpty);
+  });
 
-    final (noCredentials, sentWithout) = registrarOf(
-      await storage({'device_token': 'dev789'}),
+  test(
+    'does nothing when there is no identity and nobody is logged in',
+    () async {
+      final (registrar, sent) = registrarOf(
+        await storage({'device_token': 'dev789'}),
+        sessionProvider: () async => null,
+      );
+      expect(await registrar.sync(), isNull);
+      expect(sent, isEmpty);
+    },
+  );
+
+  test('the first call creates this device on the server', () async {
+    final s = await storage({'device_token': 'dev789'});
+    final (registrar, sent) = registrarOf(
+      s,
+      sessionProvider: () async => session,
     );
-    expect(await noCredentials.sync(), isNull);
-    expect(sentWithout, isEmpty);
+
+    expect(await registrar.sync(), isNull);
+
+    expect(sent.map((r) => r.url.path), ['/devices', '/register']);
+    final bootstrap = sent.first;
+    final deviceId = bootstrap.headers['X-Device-Id']!;
+    expect(deviceId, hasLength(24));
+    expect(jsonDecode(bootstrap.body), {
+      'account_id': 'a' * 64,
+      'llu': {
+        'token': 'llu-token-123456789012',
+        'base_url': 'https://api-eu.libreview.io',
+        'expires_ms': 1900000000000,
+      },
+    });
+    expect(sent.last.headers['Authorization'], 'Bearer issued-key');
+    expect(sent.last.headers['X-Device-Id'], deviceId);
+    final identity = await s.readServerIdentity();
+    expect(identity?.deviceKey, 'issued-key');
+  });
+
+  test('a rejected key bootstraps again and retries once', () async {
+    var registerCalls = 0;
+    final (registrar, sent) = registrarOf(
+      await storage(known),
+      sessionProvider: () async => session,
+      answer: (req) {
+        if (req.url.path == '/register' && registerCalls++ == 0) {
+          return http.Response('{}', 401);
+        }
+        return _ok(req);
+      },
+    );
+
+    expect(await registrar.sync(), isNull);
+
+    expect(sent.map((r) => r.url.path), ['/register', '/devices', '/register']);
+    expect(sent.last.headers['Authorization'], 'Bearer issued-key');
+  });
+
+  test('a key that stays rejected is reported, not retried forever', () async {
+    final (registrar, sent) = registrarOf(
+      await storage(known),
+      sessionProvider: () async => session,
+      answer: (req) =>
+          req.url.path == '/devices' ? _ok(req) : http.Response('{}', 401),
+    );
+    expect(await registrar.sync(), contains('401'));
+    expect(sent, hasLength(3));
+  });
+
+  test('connect refreshes the session of a known account', () async {
+    final (registrar, sent) = registrarOf(await storage(known));
+
+    expect(await registrar.connect(session), isNull);
+
+    expect(sent.first.method, 'PUT');
+    expect(sent.first.url.path, '/session');
+    expect(sent.map((r) => r.url.path), ['/session', '/register']);
+  });
+
+  test('connect creates the device when the account changed', () async {
+    final other = LluSession(
+      token: 'other-token-1234567890',
+      accountId: 'b' * 64,
+      baseUrl: session.baseUrl,
+    );
+    final s = await storage(known);
+    final (registrar, sent) = registrarOf(s);
+
+    await registrar.connect(other);
+
+    expect(sent.first.url.path, '/devices');
+    expect((await s.readServerIdentity())?.accountId, 'b' * 64);
+  });
+
+  test('connect falls back to a bootstrap when the key is rejected', () async {
+    final (registrar, sent) = registrarOf(
+      await storage(known),
+      answer: (req) =>
+          req.url.path == '/session' ? http.Response('{}', 401) : _ok(req),
+    );
+    await registrar.connect(session);
+    expect(sent.map((r) => r.url.path), ['/session', '/devices', '/register']);
   });
 
   test('each token is registered once, and again when it changes', () async {
-    final s = await storage({'email': 'a@b.c', 'password': 'pw'});
+    final s = await storage({...known}..remove('activity_token'));
     final (registrar, sent) = registrarOf(s);
 
     await registrar.onToken('activity-one-1');
@@ -128,7 +236,7 @@ void main() {
   });
 
   test('server alerts take over once the device token is registered', () async {
-    final s = await storage({'email': 'a@b.c', 'password': 'pw'});
+    final s = await storage(known);
     final (registrar, _) = registrarOf(s);
 
     await registrar.onToken('activity-one-1');
@@ -139,8 +247,11 @@ void main() {
   });
 
   test('a rejected registration does not hand the alerts over', () async {
-    final s = await storage({'email': 'a@b.c', 'password': 'pw'});
-    final (registrar, _) = registrarOf(s, status: 401);
+    final s = await storage(known);
+    final (registrar, _) = registrarOf(
+      s,
+      answer: (_) => http.Response('{}', 500),
+    );
 
     await registrar.onDeviceToken('device-one-1');
 
@@ -148,7 +259,7 @@ void main() {
   });
 
   test('unregister forgets the activity token and tells the server', () async {
-    final s = await storage(registered);
+    final s = await storage(known);
     final (registrar, sent) = registrarOf(s);
 
     expect(await registrar.unregister(), isNull);
@@ -158,7 +269,7 @@ void main() {
   });
 
   test('snooze sends the minutes, and zero to clear it', () async {
-    final (registrar, sent) = registrarOf(await storage(registered));
+    final (registrar, sent) = registrarOf(await storage(known));
 
     await registrar.snooze(const Duration(minutes: 30));
     await registrar.snooze(null);
@@ -168,12 +279,52 @@ void main() {
     expect(jsonDecode(sent[1].body), {'minutes': 0});
   });
 
-  test('reports a rejected key and an unreachable server', () async {
-    final (rejected, _) = registrarOf(await storage(registered), status: 401);
-    expect(await rejected.sync(), contains('401'));
+  test('leave removes this device and forgets the identity', () async {
+    final s = await storage({...known, serverAlertsFlag: '1'});
+    final (registrar, sent) = registrarOf(s);
+
+    expect(await registrar.leave(), isNull);
+
+    expect(sent.single.method, 'DELETE');
+    expect(sent.single.url.path, '/device');
+    expect(await s.readServerIdentity(), isNull);
+    expect(await s.readFlag(serverAlertsFlag), isFalse);
+  });
+
+  test(
+    'deleting the data erases the account, even if the server is down',
+    () async {
+      final s = await storage(known);
+      final (registrar, sent) = registrarOf(
+        s,
+        answer: (_) => http.Response('{}', 500),
+      );
+
+      expect(await registrar.deleteAccount(), contains('500'));
+
+      expect(sent.single.url.path, '/account');
+      expect(await s.readServerIdentity(), isNull);
+    },
+  );
+
+  test('leaving without an identity does not call the server', () async {
+    final (registrar, sent) = registrarOf(
+      await storage({}),
+      sessionProvider: () async => session,
+    );
+    expect(await registrar.leave(), isNull);
+    expect(sent, isEmpty);
+  });
+
+  test('reports a server error and an unreachable server', () async {
+    final (broken, _) = registrarOf(
+      await storage(known),
+      answer: (_) => http.Response('{}', 500),
+    );
+    expect(await broken.sync(), contains('500'));
 
     final offline = PushRegistrar(
-      await storage(registered),
+      await storage(known),
       client: MockClient((_) async => throw http.ClientException('no route')),
     );
     expect(await offline.sync(), contains('injoignable'));
@@ -205,3 +356,8 @@ void main() {
     });
   });
 }
+
+http.Response _ok(http.Request req) => http.Response(
+  req.url.path == '/devices' ? '{"device_key": "issued-key"}' : '{}',
+  200,
+);

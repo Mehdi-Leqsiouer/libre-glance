@@ -1,12 +1,23 @@
+"""LibreLinkUp client. The server never sees a password: the app logs in and hands over its
+session token (valid 180 days), which is all this client uses."""
+
 import hashlib
-from dataclasses import asdict, dataclass
+import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import httpx
 
-BASE_URL = "https://api-eu.libreview.io"
-# Abbott rejects old versions (status 920 with minimumVersion): bump when it does.
+# Abbott rejects old versions (HTTP 403, status 920 with `minimumVersion`): the client then
+# raises its own version, and the poller remembers the new value (see `Globals.llu_version`).
 VERSION = "4.16.0"
+# Regional hosts (api.libreview.io, api-eu.libreview.io, api-fr...): the app tells us which one
+# to call, so only these are accepted (the server must not call arbitrary URLs).
+_HOST = re.compile(r"^https://api(-[a-z0-9]{2,6})?\.libreview\.io$")
+
+
+def is_llu_host(base_url: str) -> bool:
+    return bool(_HOST.fullmatch(base_url))
 
 
 class LibreLinkUpError(Exception):
@@ -15,6 +26,10 @@ class LibreLinkUpError(Exception):
 
 class SensorWarmingUp(LibreLinkUpError):
     """A new sensor has no measurement yet: expected, not a failure."""
+
+
+class SessionExpired(LibreLinkUpError):
+    """LibreLinkUp rejected the token: the user has to open the app to log in again."""
 
 
 @dataclass(frozen=True)
@@ -45,10 +60,7 @@ class Snapshot:
 class Session:
     token: str
     account_id: str
-    base_url: str = BASE_URL
-
-    def to_dict(self) -> dict[str, str]:
-        return asdict(self)
+    base_url: str
 
 
 def parse_timestamp(raw: str) -> datetime:
@@ -58,6 +70,10 @@ def parse_timestamp(raw: str) -> datetime:
 
 def account_id(user_id: str) -> str:
     return hashlib.sha256(user_id.encode()).hexdigest()
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version))
 
 
 def parse_sensor_start(sensor: object) -> datetime | None:
@@ -103,59 +119,50 @@ def parse_reading(measurement: dict) -> Reading | None:
 
 
 class LibreLinkUpClient:
-    def __init__(
-        self,
-        http: httpx.Client,
-        email: str,
-        password: str,
-        session: Session | None = None,
-    ) -> None:
+    def __init__(self, http: httpx.Client, session: Session, version: str = VERSION) -> None:
+        if not is_llu_host(session.base_url):
+            raise LibreLinkUpError("not a LibreLinkUp host")
         self._http = http
-        self._email = email
-        self._password = password
-        self.session = session
+        self._session = session
+        self.version = max(version, VERSION, key=_version_key)
 
-    def _headers(self) -> dict[str, str]:
-        headers = {"product": "llu.ios", "version": VERSION, "Content-Type": "application/json"}
-        if self.session:
-            headers["Authorization"] = f"Bearer {self.session.token}"
-            headers["Account-Id"] = self.session.account_id
-        return headers
-
-    def login(self) -> Session:
-        base_url = self.session.base_url if self.session else BASE_URL
-        self.session = None
-        for _ in range(2):  # at most one regional redirect
-            response = self._http.post(
-                f"{base_url}/llu/auth/login",
-                headers=self._headers(),
-                json={"email": self._email, "password": self._password},
+    def _get(self, path: str) -> httpx.Response:
+        """GET, raising the version once when Abbott asks for a newer app version."""
+        for attempt in range(2):
+            response = self._http.get(
+                f"{self._session.base_url}{path}",
+                headers={
+                    "product": "llu.ios",
+                    "version": self.version,
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self._session.token}",
+                    "Account-Id": self._session.account_id,
+                },
             )
-            response.raise_for_status()
-            data = response.json().get("data") or {}
-            if data.get("redirect") is True:
-                base_url = f"https://api-{data['region']}.libreview.io"
+            minimum = _minimum_version(response)
+            if minimum and attempt == 0 and _version_key(minimum) > _version_key(self.version):
+                self.version = minimum
                 continue
-            ticket, user = data.get("authTicket"), data.get("user")
-            if not ticket or not user:
-                raise LibreLinkUpError(f"login rejected: {response.text[:200]}")
-            self.session = Session(ticket["token"], account_id(user["id"]), base_url)
-            return self.session
-        raise LibreLinkUpError("too many regional redirects")
+            break
+        if response.status_code == 401 or (response.status_code == 403 and not minimum):
+            raise SessionExpired(f"{path} -> HTTP {response.status_code}")
+        if minimum:
+            raise LibreLinkUpError(f"LibreLinkUp requires app version {minimum}")
+        if response.is_error:
+            raise LibreLinkUpError(f"{path} -> HTTP {response.status_code} {response.text[:200]}")
+        return response
+
+    def verified_account_id(self) -> str:
+        """The account id LibreLinkUp itself attributes to this token (never trust the client's)."""
+        user = self._get("/user").json().get("data", {}).get("user")
+        user_id = user.get("id") if isinstance(user, dict) else None
+        if not isinstance(user_id, str):
+            raise LibreLinkUpError("unexpected /user response")
+        return account_id(user_id)
 
     def latest(self, now: datetime | None = None) -> Snapshot:
         """What the first followed connection currently reports."""
-        if self.session is None:
-            self.login()
-        response = self._get_connections()
-        if response.status_code in (401, 403):
-            self.login()
-            response = self._get_connections()
-        if response.is_error:
-            raise LibreLinkUpError(
-                f"connections -> HTTP {response.status_code} {response.text[:200]}"
-            )
-        connections = response.json().get("data")
+        connections = self._get("/llu/connections").json().get("data")
         if not isinstance(connections, list) or not connections:
             raise LibreLinkUpError("no followed patient on this account")
         first = connections[0]
@@ -168,6 +175,13 @@ class LibreLinkUpClient:
         name = f"{first.get('firstName', '')} {first.get('lastName', '')}".strip()
         return Snapshot(reading, name, sensor_start, parse_alarms(first.get("alarmRules")))
 
-    def _get_connections(self) -> httpx.Response:
-        assert self.session is not None
-        return self._http.get(f"{self.session.base_url}/llu/connections", headers=self._headers())
+
+def _minimum_version(response: httpx.Response) -> str | None:
+    """`{"status": 920, "data": {"minimumVersion": "4.17.0"}}`, returned with HTTP 403."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    data = body.get("data") if isinstance(body, dict) else None
+    minimum = data.get("minimumVersion") if isinstance(data, dict) else None
+    return minimum if isinstance(minimum, str) and re.fullmatch(r"\d+(\.\d+)*", minimum) else None

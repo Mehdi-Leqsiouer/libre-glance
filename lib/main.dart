@@ -73,6 +73,7 @@ class _LibreGlanceAppState extends State<LibreGlanceApp> {
     if (c != null) {
       try {
         await _service.login(c.email, c.password);
+        unawaited(_registrar.connect(_service.session!));
       } catch (_) {
         // Offline or rejected: stay logged in. login() already kept the credentials
         // in memory, the home screen retries and shows the error, and "Déconnexion"
@@ -103,6 +104,7 @@ class _LibreGlanceAppState extends State<LibreGlanceApp> {
       false => LoginScreen(
         service: _service,
         storage: _storage,
+        registrar: _registrar,
         onLoggedIn: () => setState(() => _loggedIn = true),
       ),
     },

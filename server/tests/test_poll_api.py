@@ -1,24 +1,70 @@
+import base64
+
+import pytest
+from fakes import ACCOUNT_ID, KEY, store_with
 from fastapi.testclient import TestClient
 
 from libreglance import poll_api
-from libreglance.llu import LibreLinkUpError
 
 
-def test_poll_endpoint_reports_the_outcome(monkeypatch):
-    monkeypatch.setattr(poll_api, "_deps", lambda: (None, None, None))
-    monkeypatch.setattr(poll_api, "poll_once", lambda *args: "pushed 126")
+class FakePublisher:
+    def __init__(self) -> None:
+        self.published: list[str] = []
 
-    response = TestClient(poll_api.app).post("/poll")
-
-    assert response.status_code == 200
-    assert response.json() == {"outcome": "pushed 126"}
+    def publish_all(self, account_ids: list[str]) -> None:
+        self.published.extend(account_ids)
 
 
-def test_poll_endpoint_turns_upstream_errors_into_502(monkeypatch):
-    def boom(*args):
-        raise LibreLinkUpError("login rejected")
+def envelope(data: str) -> dict:
+    return {"message": {"data": base64.b64encode(data.encode()).decode()}}
 
-    monkeypatch.setattr(poll_api, "_deps", lambda: (None, None, None))
-    monkeypatch.setattr(poll_api, "poll_once", boom)
 
-    assert TestClient(poll_api.app).post("/poll").status_code == 502
+@pytest.fixture
+def client(monkeypatch):
+    store, publisher, polled = store_with(), FakePublisher(), []
+    store.save_account("b" * 64, status="expired")
+
+    def fake_poll(account_id, **kwargs):
+        polled.append((account_id, kwargs["min_gap_s"]))
+        return "ok"
+
+    monkeypatch.setattr(poll_api, "poll_account", fake_poll)
+    overrides = {
+        poll_api.get_store: lambda: store,
+        poll_api.get_publisher: lambda: publisher,
+        poll_api.get_http: lambda: None,
+        poll_api.get_apns: lambda: None,
+        poll_api.get_key: lambda: KEY,
+    }
+    poll_api.app.dependency_overrides.update(overrides)
+    test_client = TestClient(poll_api.app)
+    test_client.store, test_client.publisher, test_client.polled = store, publisher, polled
+    yield test_client
+    poll_api.app.dependency_overrides.clear()
+
+
+def test_tick_queues_one_message_per_active_account(client):
+    response = client.post("/tick")
+    assert response.json() == {"queued": 1}
+    assert client.publisher.published == [ACCOUNT_ID]  # the expired account is not polled
+
+
+def test_poll_account_decodes_the_pubsub_message(client):
+    response = client.post("/poll-account", json=envelope(ACCOUNT_ID))
+    assert response.json() == {"outcome": "ok"}
+    assert client.polled == [(ACCOUNT_ID, poll_api.MIN_POLL_GAP_S)]
+
+
+def test_a_malformed_message_is_rejected(client):
+    bad = {"message": {"data": "not base64!"}}
+    assert client.post("/poll-account", json=bad).status_code == 400
+    assert client.post("/poll-account", json={"message": {}}).status_code == 422
+
+
+def test_a_failing_poll_answers_2xx_so_pubsub_does_not_redeliver(client, monkeypatch):
+    def boom(account_id, **kwargs):
+        raise poll_api.LibreLinkUpError("down")
+
+    monkeypatch.setattr(poll_api, "poll_account", boom)
+    response = client.post("/poll-account", json=envelope(ACCOUNT_ID))
+    assert (response.status_code, response.json()) == (200, {"outcome": "failed"})

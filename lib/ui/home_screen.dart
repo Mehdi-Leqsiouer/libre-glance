@@ -177,10 +177,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _logout() async {
+  Future<void> _logout({bool deleteData = false}) async {
     await widget.liveActivity.stop();
+    deleteData
+        ? await widget.registrar.deleteAccount()
+        : await widget.registrar.leave();
     await widget.storage.clearCredentials();
     widget.onLogout();
+  }
+
+  Future<void> _confirmDeleteData() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Supprimer mes données ?'),
+        content: const Text(
+          'Efface du serveur ta session LibreLinkUp et tous tes appareils, '
+          'puis te déconnecte.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Annuler'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Supprimer'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await _logout(deleteData: true);
   }
 
   @override
@@ -283,6 +310,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 TextButton(
                   onPressed: _logout,
                   child: const Text('Déconnexion'),
+                ),
+                TextButton(
+                  onPressed: _confirmDeleteData,
+                  child: const Text('Supprimer mes données'),
                 ),
               ],
             ),
