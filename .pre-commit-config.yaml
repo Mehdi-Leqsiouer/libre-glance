@@ -53,3 +53,15 @@ repos:
         language: system
         files: ^infra/
         pass_filenames: false
+      - id: terraform-validate
+        name: terraform validate (infra)
+        entry: terraform -chdir=infra validate
+        language: system
+        files: ^infra/
+        pass_filenames: false
+      - id: terraform-tflint
+        name: tflint (infra)
+        entry: tflint --chdir=infra
+        language: system
+        files: ^infra/
+        pass_filenames: false
