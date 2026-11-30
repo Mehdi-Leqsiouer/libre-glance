@@ -1,6 +1,11 @@
 terraform {
   required_version = ">= 1.9"
 
+  # Created once by hand (see README): the state must not live in the repo or on one laptop.
+  backend "gcs" {
+    bucket = "libre-glance-tfstate"
+  }
+
   required_providers {
     google = {
       source  = "hashicorp/google"

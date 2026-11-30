@@ -104,6 +104,20 @@ Limits: restarting works only if iOS launches the app for the remotely started a
 
 Develop: `cd server && uv run ruff check . && uv run pytest`.
 
+### CI/CD (GitHub Actions)
+
+`.github/workflows/server.yml`: on a pull request touching `server/` or `infra/`, it runs ruff and pytest, then `terraform plan`. On `main`, it also builds the image (tag = git SHA), pushes it and runs `terraform apply`. GitHub gets short-lived tokens through Workload Identity Federation (`infra/cicd.tf`), so no key is stored anywhere. One-time setup:
+
+```
+gcloud storage buckets create gs://libre-glance-tfstate --project libre-glance --location europe-west9 --uniform-bucket-level-access
+gcloud storage buckets update gs://libre-glance-tfstate --versioning
+cd infra && terraform init -migrate-state                 # moves the local state to the bucket
+terraform apply -var image=$IMAGE                         # creates the deployer service account and the WIF pool
+terraform output                                          # github_wif_provider, github_deployer_sa
+```
+
+Then add two repository variables (not secrets): `WIF_PROVIDER` = `github_wif_provider` and `DEPLOYER_SA` = `github_deployer_sa`. Secret values (`token-encryption-key`, `apns-key-p8`) still go in with `gcloud secrets versions add`. The app is built by Xcode Cloud, not here.
+
 ## Android
 
 The same toggle shows a silent, persistent, low-priority notification (`CustomLiveActivityManager.kt`) with value + trend arrow. Notification permission is requested on first use. Periodic refresh via WorkManager (15 min minimum on Android).
