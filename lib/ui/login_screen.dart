@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../services/error_log.dart';
 import '../services/librelinkup_service.dart';
 import '../services/push_registration.dart';
 import '../services/storage_service.dart';
@@ -44,9 +45,11 @@ class _LoginScreenState extends State<LoginScreen> {
       // Best effort: the home screen works without the server, and every launch retries.
       await widget.registrar.connect(widget.service.session!);
       widget.onLoggedIn();
-    } on LibreLinkUpException catch (e) {
+    } on LibreLinkUpException catch (e, s) {
+      await logError(e, s, 'login');
       setState(() => _error = e.message);
-    } catch (e) {
+    } catch (e, s) {
+      await logError(e, s, 'login');
       setState(() => _error = 'Erreur réseau : $e');
     } finally {
       if (mounted) setState(() => _busy = false);

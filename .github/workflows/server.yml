@@ -105,6 +105,8 @@ jobs:
 
       - name: Terraform
         working-directory: infra
+        env:
+          TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
         run: |
           terraform init -input=false
           terraform fmt -check -recursive

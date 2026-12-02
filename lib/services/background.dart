@@ -5,6 +5,7 @@ import 'package:workmanager/workmanager.dart';
 import '../models/glucose.dart';
 import '../models/thresholds.dart';
 import 'alert_service.dart';
+import 'error_log.dart';
 import 'history_store.dart';
 import 'librelinkup_service.dart';
 import 'live_activity_manager.dart';
@@ -49,7 +50,8 @@ void backgroundDispatcher() {
       }
       await HistoryStore().add([...graph.history, ?m]);
       return true;
-    } catch (_) {
+    } catch (e, s) {
+      await logError(e, s, 'background');
       return false; // let the OS retry
     }
   });

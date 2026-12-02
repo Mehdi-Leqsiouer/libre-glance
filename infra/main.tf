@@ -30,6 +30,8 @@ locals {
     "pubsub.googleapis.com",
     "cloudresourcemanager.googleapis.com",
     "serviceusage.googleapis.com",
+    "monitoring.googleapis.com",
+    "logging.googleapis.com",
   ]
 
   # Values are added out of band (gcloud secrets versions add): they never reach the Terraform state.

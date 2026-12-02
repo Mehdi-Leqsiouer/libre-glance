@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
 import '../models/glucose.dart';
 import '../models/stats.dart';
 import '../models/thresholds.dart';
+import '../services/error_log.dart';
 import '../services/history_store.dart';
 import '../services/librelinkup_service.dart';
 
@@ -46,7 +47,8 @@ class _StatsScreenState extends State<StatsScreen> {
     try {
       final events = await widget.service.getAlarmEvents(id);
       if (mounted) setState(() => _alarms = events);
-    } catch (e) {
+    } catch (e, s) {
+      await logError(e, s, 'stats.alarms');
       if (mounted) setState(() => _alarmsError = '$e');
     }
   }

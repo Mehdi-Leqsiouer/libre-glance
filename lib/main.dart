@@ -1,8 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'dart:ui' show PlatformDispatcher;
+
+import 'package:material_ui/material_ui.dart';
 
 import 'services/background.dart';
+import 'services/error_log.dart';
 import 'services/librelinkup_service.dart';
 import 'services/live_activity_manager.dart';
 import 'services/notification_service.dart';
@@ -13,6 +16,14 @@ import 'ui/login_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (d) {
+    FlutterError.presentError(d);
+    unawaited(logError(d.exception, d.stack, 'flutter'));
+  };
+  PlatformDispatcher.instance.onError = (e, s) {
+    unawaited(logError(e, s, 'uncaught'));
+    return true;
+  };
   final storage = StorageService();
   final registrar = PushRegistrar(storage);
   final liveActivity = LiveActivityManager(
@@ -27,12 +38,28 @@ Future<void> main() async {
     ),
   );
   // After runApp and not awaited: a hang or failure here must never block the UI.
-  unawaited(scheduleBackgroundRefresh().catchError((Object _) {}));
-  unawaited(NotificationService.instance.init().catchError((Object _) {}));
+  unawaited(
+    scheduleBackgroundRefresh().catchError(
+      (Object e, StackTrace s) => logError(e, s, 'scheduleBackgroundRefresh'),
+    ),
+  );
+  unawaited(
+    NotificationService.instance.init().catchError(
+      (Object e, StackTrace s) => logError(e, s, 'notifications.init'),
+    ),
+  );
   // Early on purpose: iOS can launch the app in the background when the server
   // restarts the Live Activity, and the new activity's token is only seen if we listen.
-  unawaited(liveActivity.listen().catchError((Object _) {}));
-  unawaited(registrar.start().catchError((Object _) {}));
+  unawaited(
+    liveActivity.listen().catchError(
+      (Object e, StackTrace s) => logError(e, s, 'liveActivity.listen'),
+    ),
+  );
+  unawaited(
+    registrar.start().catchError(
+      (Object e, StackTrace s) => logError(e, s, 'registrar.start'),
+    ),
+  );
 }
 
 class LibreGlanceApp extends StatefulWidget {
@@ -74,7 +101,8 @@ class _LibreGlanceAppState extends State<LibreGlanceApp> {
       try {
         await _service.login(c.email, c.password);
         unawaited(_registrar.connect(_service.session!));
-      } catch (_) {
+      } catch (e, s) {
+        unawaited(logError(e, s, 'restore.login'));
         // Offline or rejected: stay logged in. login() already kept the credentials
         // in memory, the home screen retries and shows the error, and "Déconnexion"
         // stays available. Never throw the user back to the login form for a network blip.

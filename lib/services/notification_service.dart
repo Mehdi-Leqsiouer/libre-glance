@@ -2,6 +2,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../models/alerts.dart';
 import 'alert_service.dart';
+import 'error_log.dart';
 import 'push_registration.dart';
 import 'storage_service.dart';
 
@@ -19,8 +20,8 @@ Future<void> handleNotificationResponse(NotificationResponse r) async {
     // Local alerts read the snooze from storage, server alerts from the server.
     await AlertService.snooze(storage, duration);
     await PushRegistrar(storage).snooze(duration);
-  } catch (_) {
-    // Nothing to report from a notification action; the snooze is best effort.
+  } catch (e, s) {
+    await logError(e, s, 'notification.snooze');
   }
 }
 

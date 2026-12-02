@@ -308,7 +308,7 @@ def test_an_expired_session_marks_the_account_and_tells_the_user():
     assert ACCOUNT_ID not in store.active_account_ids()
 
 
-def test_a_version_demanded_by_abbott_is_remembered_for_the_next_polls():
+def test_a_version_demanded_by_abbott_is_remembered_for_the_next_polls(caplog):
     def responder(request: httpx.Request) -> httpx.Response:
         if request.headers["version"] != "4.99.0":
             return httpx.Response(403, json={"status": 920, "data": {"minimumVersion": "4.99.0"}})
@@ -316,6 +316,7 @@ def test_a_version_demanded_by_abbott_is_remembered_for_the_next_polls():
 
     _, _, store = poll(device(device_token=TOKEN), responder=responder)
     assert store.globals().llu_version == "4.99.0"
+    assert "LibreLinkUp version raised to 4.99.0" in caplog.text  # the monitoring alert matches it
 
 
 def test_the_account_is_not_polled_twice_within_the_minimum_gap():

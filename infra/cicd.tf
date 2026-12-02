@@ -16,6 +16,8 @@ locals {
     "roles/pubsub.admin",
     "roles/secretmanager.admin",
     "roles/cloudscheduler.admin",
+    "roles/monitoring.admin",
+    "roles/logging.admin",
     "roles/datastore.owner",
     "roles/serviceusage.serviceUsageAdmin",
     "roles/iam.serviceAccountAdmin",

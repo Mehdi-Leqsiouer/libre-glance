@@ -118,6 +118,10 @@ terraform output                                          # github_wif_provider,
 
 Then add two repository variables (not secrets): `WIF_PROVIDER` = `github_wif_provider` and `DEPLOYER_SA` = `github_deployer_sa`. Secret values (`token-encryption-key`, `apns-key-p8`) still go in with `gcloud secrets versions add`. The app is built by Xcode Cloud, not here.
 
+### Monitoring (`infra/monitoring.tf`)
+
+Email alerts (Cloud Monitoring): HTTP 5xx on a service, more than 5 error log lines in 10 minutes, no `/tick` for 5 minutes (scheduler, Pub/Sub or service down), and "LibreLinkUp version raised" (Abbott demanded a newer version: the server adapted by itself, then update `VERSION` in `server/libreglance/llu.py` and `libreLinkUpVersion` in the app). The address is not in the repo: add the repository variable `ALERT_EMAIL` for CI, and pass `-var alert_email=...` (or `TF_VAR_alert_email`) for a local `terraform apply`. A new Google API or deployer role is applied locally first, as the CI cannot grant itself rights.
+
 ## Android
 
 The same toggle shows a silent, persistent, low-priority notification (`CustomLiveActivityManager.kt`) with value + trend arrow. Notification permission is requested on first use. Periodic refresh via WorkManager (15 min minimum on Android).

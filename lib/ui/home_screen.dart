@@ -1,12 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/glucose.dart';
 import '../models/thresholds.dart';
 import '../models/alerts.dart';
 import '../services/alert_engine.dart';
 import '../services/alert_service.dart';
+import '../services/error_log.dart';
 import '../services/history_store.dart';
 import '../services/live_activity_manager.dart';
 import '../services/librelinkup_service.dart';
@@ -113,7 +114,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await widget.storage.saveFlag(endedReminderFlag, false);
       }
       await _history.add([..._graph!.history, ?m]);
-    } catch (e) {
+    } catch (e, s) {
+      await logError(e, s, 'home.refresh');
       // Errors too (TypeError, StateError): the screen must never die on bad data.
       _error = '$e';
     }

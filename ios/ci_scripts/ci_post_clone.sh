@@ -9,7 +9,7 @@ set -x
 
 # Must match the dev machine (`flutter --version`): this Flutter uses Swift Package Manager for
 # plugins, so the Xcode project references the gitignored ios/Flutter/ephemeral/Packages/.
-FLUTTER_VERSION="3.44.6"
+FLUTTER_VERSION="3.50.1"
 
 cd "$CI_PRIMARY_REPOSITORY_PATH"
 

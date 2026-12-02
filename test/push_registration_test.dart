@@ -13,6 +13,9 @@ import 'package:libre_glance/services/push_registration.dart';
 import 'package:libre_glance/services/storage_service.dart';
 
 void main() {
+  // The error log reaches for a platform channel (path_provider): it needs a binding to fail softly.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   Future<StorageService> storage(Map<String, String> initial) async {
     // A copy: the mock keeps the map and would mutate the shared fixtures.
     FlutterSecureStorage.setMockInitialValues({...initial});

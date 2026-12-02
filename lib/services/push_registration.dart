@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'error_log.dart';
 import 'librelinkup_service.dart';
 import 'storage_service.dart';
 
@@ -200,12 +202,17 @@ class PushRegistrar {
     return http.Response.fromStream(await _client.send(request));
   }
 
-  String _httpError(http.Response res) => 'Serveur : HTTP ${res.statusCode}';
+  String _httpError(http.Response res) {
+    final msg = 'Serveur : HTTP ${res.statusCode}';
+    unawaited(logError(msg, null, 'push.http'));
+    return msg;
+  }
 
   Future<String?> _guard(Future<String?> Function() action) async {
     try {
       return await action();
-    } on Exception catch (e) {
+    } on Exception catch (e, s) {
+      await logError(e, s, 'push.guard');
       return 'Serveur injoignable : $e';
     }
   }

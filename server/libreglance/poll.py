@@ -102,6 +102,7 @@ def poll_account(
         return "session expired"
     finally:
         if llu.version != known_version:  # Abbott demanded a newer version: remember it
+            log.warning("LibreLinkUp version raised to %s", llu.version)
             store.save_globals(llu_version=llu.version)
 
     store.save_account(account_id, last_polled_at=now, patient=snap.patient)
