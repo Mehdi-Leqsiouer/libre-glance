@@ -155,12 +155,23 @@ class LibreLinkUpService {
   Future<dynamic> _get(String path) async {
     // Not logged in yet (e.g. the first login failed offline): do it now.
     if (_token == null && _email != null) await login(_email!, _password!);
-    var res = await _client.get(Uri.parse('$_baseUrl$path'), headers: _headers);
+    var res = await _fetch(path);
     if ((res.statusCode == 401 || res.statusCode == 403) && _email != null) {
       await login(_email!, _password!);
-      res = await _client.get(Uri.parse('$_baseUrl$path'), headers: _headers);
+      res = await _fetch(path);
     }
     return _decode(res);
+  }
+
+  /// One retry on a connection error: after the app slept, iOS has often closed the pooled
+  /// socket ("Bad file descriptor") and a fresh connection works.
+  Future<http.Response> _fetch(String path) async {
+    final uri = Uri.parse('$_baseUrl$path');
+    try {
+      return await _client.get(uri, headers: _headers);
+    } on http.ClientException {
+      return _client.get(uri, headers: _headers);
+    }
   }
 
   /// Returns `data` from the response envelope.

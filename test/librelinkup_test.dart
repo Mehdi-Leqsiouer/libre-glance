@@ -163,6 +163,34 @@ void main() {
     expect(logins, 2);
   });
 
+  test(
+    'a dropped connection is retried once, a second failure is raised',
+    () async {
+      var gets = 0;
+      LibreLinkUpService svc(int failures) => LibreLinkUpService(
+        client: MockClient((req) async {
+          if (req.url.path.endsWith('/login')) return _json(_login('u'));
+          if (++gets <= failures) {
+            throw http.ClientException('Bad file descriptor');
+          }
+          return _json([]);
+        }),
+      );
+
+      final once = svc(1);
+      await once.login('a', 'b');
+      expect(await once.getConnections(), isEmpty);
+
+      gets = 0;
+      final twice = svc(2);
+      await twice.login('a', 'b');
+      await expectLater(
+        twice.getConnections(),
+        throwsA(isA<http.ClientException>()),
+      );
+    },
+  );
+
   group('bad data never throws an Error', () {
     LibreLinkUpService svc(Object connectionsData) => LibreLinkUpService(
       client: MockClient((req) async {
