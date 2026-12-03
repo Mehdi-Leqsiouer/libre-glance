@@ -191,6 +191,19 @@ void main() {
     },
   );
 
+  test('a login that hits a dropped connection is retried once', () async {
+    var posts = 0;
+    final svc = LibreLinkUpService(
+      client: MockClient((req) async {
+        if (++posts == 1) throw http.ClientException('Bad file descriptor');
+        return _json(_login('u'));
+      }),
+    );
+    await svc.login('a', 'b');
+    expect(svc.isLoggedIn, isTrue);
+    expect(posts, 2);
+  });
+
   group('bad data never throws an Error', () {
     LibreLinkUpService svc(Object connectionsData) => LibreLinkUpService(
       client: MockClient((req) async {

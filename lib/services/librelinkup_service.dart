@@ -100,10 +100,12 @@ class LibreLinkUpService {
   }
 
   Future<Map<String, dynamic>> _postLogin() async {
-    final res = await _client.post(
-      Uri.parse('$_baseUrl/llu/auth/login'),
-      headers: _headers,
-      body: jsonEncode({'email': _email, 'password': _password}),
+    final res = await _retryOnce(
+      () => _client.post(
+        Uri.parse('$_baseUrl/llu/auth/login'),
+        headers: _headers,
+        body: jsonEncode({'email': _email, 'password': _password}),
+      ),
     );
     final data = _decode(res);
     return data is Map<String, dynamic> ? data : {};
@@ -163,14 +165,19 @@ class LibreLinkUpService {
     return _decode(res);
   }
 
+  Future<http.Response> _fetch(String path) => _retryOnce(
+    () => _client.get(Uri.parse('$_baseUrl$path'), headers: _headers),
+  );
+
   /// One retry on a connection error: after the app slept, iOS has often closed the pooled
   /// socket ("Bad file descriptor") and a fresh connection works.
-  Future<http.Response> _fetch(String path) async {
-    final uri = Uri.parse('$_baseUrl$path');
+  Future<http.Response> _retryOnce(
+    Future<http.Response> Function() send,
+  ) async {
     try {
-      return await _client.get(uri, headers: _headers);
+      return await send();
     } on http.ClientException {
-      return _client.get(uri, headers: _headers);
+      return send();
     }
   }
 
