@@ -57,3 +57,6 @@ DerivedData/
 *.mobileprovision
 google-services.json
 GoogleService-Info.plist
+
+# FVM Version Cache
+.fvm/

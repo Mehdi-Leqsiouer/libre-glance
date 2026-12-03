@@ -14,18 +14,18 @@ repos:
     hooks:
       - id: dart-format
         name: dart format
-        entry: dart format
+        entry: fvm dart format
         language: system
         types: [dart]
       - id: flutter-analyze
         name: flutter analyze
-        entry: flutter analyze
+        entry: fvm flutter analyze
         language: system
         types: [dart]
         pass_filenames: false
       - id: flutter-test
         name: flutter test
-        entry: flutter test
+        entry: fvm flutter test
         language: system
         types: [dart]
         pass_filenames: false
