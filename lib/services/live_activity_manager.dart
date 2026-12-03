@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:live_activities/live_activities.dart';
 import 'package:live_activities/models/live_activity_state.dart';
 
@@ -57,14 +58,20 @@ class LiveActivityManager {
     String patient,
   ) async {
     await _init();
-    await _plugin.createOrUpdateActivity(_activityId, {
-      'glucose': m.value,
-      'trend': m.trend.index + 1,
-      'timestamp': m.timestamp.millisecondsSinceEpoch,
-      'min': t.min,
-      'max': t.max,
-      'patient': patient,
-    }, staleIn: staleAfter);
+    try {
+      await _plugin.createOrUpdateActivity(_activityId, {
+        'glucose': m.value,
+        'trend': m.trend.index + 1,
+        'timestamp': m.timestamp.millisecondsSinceEpoch,
+        'min': t.min,
+        'max': t.max,
+        'patient': patient,
+      }, staleIn: staleAfter);
+    } on PlatformException catch (e) {
+      // iOS only lets an app start an activity in the foreground. When it was woken in the
+      // background there is nothing to do: the server restarts the activity remotely.
+      if (!'${e.details}'.contains('not foreground')) rethrow;
+    }
   }
 
   /// False once iOS ended it (8 h limit, user dismissed it, ...).
