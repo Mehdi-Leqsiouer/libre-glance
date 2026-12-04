@@ -77,7 +77,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refresh();
+    if (state != AppLifecycleState.resumed) return;
+    // Heals a registration that failed while offline.
+    unawaited(widget.registrar.sync());
+    _refresh();
   }
 
   Future<void> _init() async {
