@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import 'error_log.dart';
+import 'http_retry.dart';
 import 'librelinkup_service.dart';
 import 'storage_service.dart';
 
@@ -136,13 +137,15 @@ class PushRegistrar {
     final session = known ?? await (_sessionProvider ?? _relogin)();
     if (session == null) return null;
     final deviceId = await _storage.deviceId();
-    final res = await _client.post(
-      Uri.parse('$serverUrl/devices'),
-      headers: {'Content-Type': 'application/json', 'X-Device-Id': deviceId},
-      body: jsonEncode({
-        'account_id': session.accountId,
-        'llu': session.toJson(),
-      }),
+    final res = await retryOnce(
+      () => _client.post(
+        Uri.parse('$serverUrl/devices'),
+        headers: {'Content-Type': 'application/json', 'X-Device-Id': deviceId},
+        body: jsonEncode({
+          'account_id': session.accountId,
+          'llu': session.toJson(),
+        }),
+      ),
     );
     if (res.statusCode != 200) return _httpError(res);
     final key = (jsonDecode(res.body) as Map<String, dynamic>)['device_key'];
@@ -190,7 +193,8 @@ class PushRegistrar {
     String path,
     Map<String, Object?>? body,
     ({String accountId, String deviceId, String deviceKey}) identity,
-  ) async {
+  ) => retryOnce(() async {
+    // A request can be sent only once: it is rebuilt for the retry.
     final request = http.Request(method, Uri.parse('$serverUrl$path'))
       ..headers.addAll({
         'Content-Type': 'application/json',
@@ -200,7 +204,7 @@ class PushRegistrar {
       });
     if (body != null) request.body = jsonEncode(body);
     return http.Response.fromStream(await _client.send(request));
-  }
+  });
 
   String _httpError(http.Response res) {
     final msg = 'Serveur : HTTP ${res.statusCode}';

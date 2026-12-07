@@ -330,6 +330,21 @@ void main() {
     expect(sent, isEmpty);
   });
 
+  test('a dropped connection is retried once before reporting', () async {
+    var calls = 0;
+    final registrar = PushRegistrar(
+      await storage(known),
+      client: MockClient((req) async {
+        if (++calls == 1) throw http.ClientException('Bad file descriptor');
+        return _ok(req);
+      }),
+      serverUrl: 'https://api.example.run.app',
+    );
+
+    expect(await registrar.sync(), isNull);
+    expect(calls, 2);
+  });
+
   test('reports a server error and an unreachable server', () async {
     final (broken, _) = registrarOf(
       await storage(known),

@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/glucose.dart';
+import 'http_retry.dart';
 
 /// Version header expected by LibreLinkUp; bump here if the API rejects it.
 const String libreLinkUpVersion = '4.16.0';
@@ -100,7 +101,7 @@ class LibreLinkUpService {
   }
 
   Future<Map<String, dynamic>> _postLogin() async {
-    final res = await _retryOnce(
+    final res = await retryOnce(
       () => _client.post(
         Uri.parse('$_baseUrl/llu/auth/login'),
         headers: _headers,
@@ -165,21 +166,9 @@ class LibreLinkUpService {
     return _decode(res);
   }
 
-  Future<http.Response> _fetch(String path) => _retryOnce(
+  Future<http.Response> _fetch(String path) => retryOnce(
     () => _client.get(Uri.parse('$_baseUrl$path'), headers: _headers),
   );
-
-  /// One retry on a connection error: after the app slept, iOS has often closed the pooled
-  /// socket ("Bad file descriptor") and a fresh connection works.
-  Future<http.Response> _retryOnce(
-    Future<http.Response> Function() send,
-  ) async {
-    try {
-      return await send();
-    } on http.ClientException {
-      return send();
-    }
-  }
 
   /// Returns `data` from the response envelope.
   dynamic _decode(http.Response res) {
