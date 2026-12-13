@@ -37,6 +37,20 @@ void main() {
     },
   );
 
+  test('history: concurrent writes do not fail', () async {
+    final dir = Directory.systemTemp.createTempSync('hist');
+    final store = HistoryStore(file: File('${dir.path}/h.json'));
+    final t = DateTime(2026, 1, 10, 11, 0);
+
+    await Future.wait([
+      for (var i = 0; i < 5; i++)
+        store.add([_m(100 + i, t.subtract(Duration(hours: i)))], now: now),
+    ]);
+
+    expect(await store.since(const Duration(hours: 24), now: now), isNotEmpty);
+    dir.deleteSync(recursive: true);
+  });
+
   test('stats: time in range, mean, coverage', () {
     final rs = <Reading>[
       for (final v in [60, 100, 120, 200]) (time: now, value: v),

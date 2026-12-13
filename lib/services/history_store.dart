@@ -49,7 +49,8 @@ class HistoryStore {
         binSeconds;
     bins.removeWhere((bin, _) => bin < oldest);
     final f = await _open();
-    final tmp = File('${f.path}.tmp');
+    // Unique per write: the foreground and the background isolate may write at once.
+    final tmp = File('${f.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
     await tmp.writeAsString(
       jsonEncode([
         for (final e in bins.entries) ...[e.key, e.value],
