@@ -140,7 +140,11 @@ class PushRegistrar {
     final res = await retryOnce(
       () => _client.post(
         Uri.parse('$serverUrl/devices'),
-        headers: {'Content-Type': 'application/json', 'X-Device-Id': deviceId},
+        headers: {
+          ...freshConnection,
+          'Content-Type': 'application/json',
+          'X-Device-Id': deviceId,
+        },
         body: jsonEncode({
           'account_id': session.accountId,
           'llu': session.toJson(),
@@ -197,6 +201,7 @@ class PushRegistrar {
     // A request can be sent only once: it is rebuilt for the retry.
     final request = http.Request(method, Uri.parse('$serverUrl$path'))
       ..headers.addAll({
+        ...freshConnection,
         'Content-Type': 'application/json',
         'X-Account-Id': identity.accountId,
         'X-Device-Id': identity.deviceId,

@@ -90,6 +90,7 @@ void main() {
 
       expect(seen[1].url.host, 'api-fr.libreview.io');
       expect(seen[0].headers['product'], 'llu.ios');
+      expect(seen[0].headers['Connection'], 'close');
       expect(seen[0].headers['version'], libreLinkUpVersion);
       expect(jsonDecode(seen[0].body), {'email': 'a@b.c', 'password': 'pw'});
       expect(seen.last.headers['Authorization'], 'Bearer tok-abc');

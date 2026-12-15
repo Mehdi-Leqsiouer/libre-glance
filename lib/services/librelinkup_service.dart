@@ -70,6 +70,7 @@ class LibreLinkUpService {
   Map<String, String> get _headers => {
     'product': libreLinkUpProduct,
     'version': libreLinkUpVersion,
+    ...freshConnection,
     'Content-Type': 'application/json',
     'Authorization': ?(_token == null ? null : 'Bearer $_token'),
     'Account-Id': ?_accountId,

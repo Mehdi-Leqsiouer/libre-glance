@@ -84,6 +84,7 @@ void main() {
       expect(req.headers['X-Account-Id'], 'a' * 64);
       expect(req.headers['X-Device-Id'], 'device-one-1');
       expect(req.headers['Authorization'], 'Bearer key-1');
+      expect(req.headers['Connection'], 'close');
       final body = jsonDecode(req.body) as Map<String, dynamic>;
       expect(body['activity_token'], 'tok123');
       expect(body['push_to_start_token'], 'pts456');
