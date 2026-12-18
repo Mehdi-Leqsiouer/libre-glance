@@ -82,11 +82,17 @@ class PushRegistrar {
       'push_to_start_token': ?pushToStart,
       'device_token': ?device,
     });
+    _lastSyncFailed = error != null;
     if (error == null && device != null) {
       await _storage.saveFlag(serverAlertsFlag, true);
     }
     return error;
   }
+
+  bool _lastSyncFailed = false;
+
+  /// For app resume: each register resets the Live Activity push, so only retry a failed one.
+  Future<String?> resyncIfFailed() async => _lastSyncFailed ? sync() : null;
 
   /// The Dynamic Island switch is off: stop updating and restarting the Live Activity.
   Future<String?> unregister() async {

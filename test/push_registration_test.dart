@@ -331,6 +331,27 @@ void main() {
     expect(sent, isEmpty);
   });
 
+  test('resyncing on resume only retries a registration that failed', () async {
+    var status = 500;
+    final (registrar, sent) = registrarOf(
+      await storage(known),
+      answer: (req) => http.Response('{}', status),
+    );
+
+    expect(await registrar.resyncIfFailed(), isNull);
+    expect(sent, isEmpty);
+
+    await registrar.sync();
+    expect(sent, hasLength(1));
+
+    status = 200;
+    expect(await registrar.resyncIfFailed(), isNull);
+    expect(sent, hasLength(2));
+
+    await registrar.resyncIfFailed();
+    expect(sent, hasLength(2));
+  });
+
   test('a dropped connection is retried once before reporting', () async {
     var calls = 0;
     final registrar = PushRegistrar(
