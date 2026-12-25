@@ -140,8 +140,11 @@ class StorageService {
   /// Small boolean flags (e.g. "Live Activity ended reminder already sent").
   Future<bool> readFlag(String key) async => await _s.read(key: key) == '1';
 
-  Future<void> saveFlag(String key, bool on) =>
-      _s.write(key: key, value: on ? '1' : '0');
+  Future<void> saveFlag(String key, bool on) async {
+    // Keychain writes can fail with "item already exists" (-25299): skip the needless ones.
+    if (await readFlag(key) == on) return;
+    await _s.write(key: key, value: on ? '1' : '0');
+  }
 
   Future<Map<String, dynamic>> _readJson(String key) async {
     final raw = await _s.read(key: key);
