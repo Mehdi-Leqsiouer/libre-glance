@@ -56,10 +56,7 @@ Sensor expiry: a reminder 24 h before the end of the sensor (activation date fro
 
 **Local alerts (fallback)**: until the device is registered, or on a phone without the server, alerts run in the app at each refresh, and in the iOS background task, which runs at its own pace (about every 15 min at best): a low can be detected late, or not at all if the app stays closed for long.
 
-**Critical alerts (opt-in, off by default)**: ring through silent mode and Do Not Disturb for the two low alerts. The code is ready (`criticalEnabled`, interruption level `critical`) but it needs Apple's Critical Alerts entitlement:
-1. Request it with Apple's "Critical Alerts entitlement request" form.
-2. Once granted, enable the capability on the App ID `com.datally.libreGlance`.
-3. Add `com.apple.developer.usernotifications.critical-alerts` = `true` to `ios/Runner/Runner.entitlements`. Do not add it before approval: signing would fail.
+**Critical alerts (opt-in, off by default)**: ring through silent mode and Do Not Disturb for the two low alerts. They rely on Apple's Critical Alerts entitlement (granted on request), declared in `ios/Runner/Runner.entitlements`; the capability "Critical Alerts" must be ticked on the App ID `com.datally.libreGlance`, otherwise signing fails.
 
 Other alerts use time-sensitive notifications, which pass Focus modes but not the silent switch.
 
